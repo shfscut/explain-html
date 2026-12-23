@@ -1,0 +1,19 @@
+{
+  "name": "explain-html",
+  "version": "1.0.0",
+  "description": "把代码、架构、概念的讲解写成可交互的单文件 HTML 页面：步骤动画、滑块实时重算、结论标出代码位置。",
+  "author": {
+    "name": "shfscut",
+    "url": "https://github.com/shfscut"
+  },
+  "homepage": "https://github.com/shfscut/explain-html",
+  "repository": "https://github.com/shfscut/explain-html",
+  "license": "MIT",
+  "keywords": [
+    "skills",
+    "explain",
+    "html",
+    "interactive",
+    "learning"
+  ]
+}

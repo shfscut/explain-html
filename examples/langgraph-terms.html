@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LangGraph 核心术语</title>
+<script src="https://cdn.tailwindcss.com/3.4.1"></script>
+<script>tailwind.config = { darkMode: 'class' };</script>
+<style>
+  code { font-family: ui-monospace, Menlo, monospace; font-size: .85em; }
+  .loc { font-family: ui-monospace, Menlo, monospace; font-size: .75rem; }
+  .node-active { box-shadow: 0 0 0 3px #f59e0b; }
+</style>
+</head>
+<body class="bg-slate-50 text-slate-800 dark:bg-slate-900 dark:text-slate-200 transition-colors">
+<div class="max-w-4xl mx-auto px-4 py-6">
+
+<header class="flex items-start justify-between gap-3 mb-6">
+  <div>
+    <h1 class="text-2xl font-bold">LangGraph 核心术语</h1>
+    <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">从 <code>graph = StateGraph(MessagesState)</code> 出发，逐个讲清每个术语的功能。路径相对仓库根目录。</p>
+  </div>
+  <button id="themeBtn" class="shrink-0 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-600 text-sm">🌓 主题</button>
+</header>
+
+<!-- 一句话主线 -->
+<section class="mb-8 p-4 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+  <h2 class="font-semibold mb-2">主线：一个最小程序用到了哪些术语</h2>
+<pre class="text-xs sm:text-sm overflow-x-auto bg-slate-100 dark:bg-slate-950 p-3 rounded-lg"><code><span class="text-sky-600 dark:text-sky-400">graph</span> = <b>StateGraph</b>(<b>MessagesState</b>)          <span class="text-slate-400"># 1. 定义状态结构 + 建图器</span>
+graph.<b>add_node</b>("agent", call_model)         <span class="text-slate-400"># 2. 节点 = 读状态、返回更新的函数</span>
+graph.<b>add_node</b>("tools", <b>ToolNode</b>(tools))
+graph.<b>add_edge</b>(<b>START</b>, "agent")              <span class="text-slate-400"># 3. 边 = 执行顺序</span>
+graph.<b>add_conditional_edges</b>("agent", <b>tools_condition</b>)
+graph.<b>add_edge</b>("tools", "agent")
+app = graph.<b>compile</b>(<b>checkpointer</b>=<b>InMemorySaver</b>())  <span class="text-slate-400"># 4. 编译 → CompiledStateGraph (Pregel)</span>
+app.<b>invoke</b>({"messages": [...]}, {"configurable": {"<b>thread_id</b>": "1"}})  <span class="text-slate-400"># 5. 运行</span></code></pre>
+  <p class="text-sm mt-2">要点：<b>StateGraph 只是“建图器”</b>，不能直接运行。<code>compile()</code> 把它变成 <b>Pregel</b> 运行时对象，后者才执行。</p>
+</section>
+
+<!-- 搜索 + 分组 -->
+<section class="mb-8">
+  <div class="flex flex-wrap gap-2 mb-3 items-center">
+    <input id="q" placeholder="搜索术语…" class="flex-1 min-w-[10rem] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 text-sm">
+    <div id="tabs" class="flex flex-wrap gap-1 text-xs"></div>
+  </div>
+  <div id="cards" class="grid gap-3 sm:grid-cols-2"></div>
+</section>
+
+<!-- 交互 1：reducer -->
+<section class="mb-8 p-4 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+  <h2 class="font-semibold mb-1">交互 1：Reducer 决定“更新怎么合并”</h2>
+  <p class="text-sm text-slate-500 dark:text-slate-400 mb-3">节点只返回<b>部分更新</b>。框架用字段上的 reducer 把更新合并进旧状态。切换开关，看同一个更新的不同结果。</p>
+  <div class="flex flex-wrap gap-2 mb-3 text-sm">
+    <label class="flex items-center gap-1"><input type="radio" name="red" value="add" checked> <code>Annotated[list, add_messages]</code>（MessagesState）</label>
+    <label class="flex items-center gap-1"><input type="radio" name="red" value="last"> 无注解 → <code>LastValue</code>（覆盖）</label>
+  </div>
+  <div class="flex flex-wrap gap-2 mb-3 text-sm">
+    <button data-up="new" class="upd px-2 py-1 rounded border border-slate-300 dark:border-slate-600">节点返回新消息 AI(id=3)</button>
+    <button data-up="same" class="upd px-2 py-1 rounded border border-slate-300 dark:border-slate-600">返回同 id 消息 AI(id=2, 改写)</button>
+    <button data-up="remove" class="upd px-2 py-1 rounded border border-slate-300 dark:border-slate-600">返回 RemoveMessage(id=1)</button>
+    <button id="reset" class="px-2 py-1 rounded bg-slate-200 dark:bg-slate-700">重置</button>
+  </div>
+  <div class="grid sm:grid-cols-2 gap-3 text-sm">
+    <div><div class="text-xs text-slate-500 mb-1">当前 state["messages"]</div><div id="stateBox" class="space-y-1"></div></div>
+    <div><div class="text-xs text-slate-500 mb-1">说明</div><div id="redNote" class="text-sm"></div></div>
+  </div>
+  <p class="loc mt-3 text-slate-500">add_messages：libs/langgraph/langgraph/graph/message.py:64（按 id 合并；RemoveMessage 处理见 :212、:224）<br>reducer → 通道映射：libs/langgraph/langgraph/graph/state.py:1904 <code>_is_field_binop</code> 返回 BinaryOperatorAggregate；否则 :1871 回退 LastValue</p>
+</section>
+
+<!-- 交互 2：执行步骤 -->
+<section class="mb-8 p-4 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+  <h2 class="font-semibold mb-1">交互 2：一次 invoke 怎么跑（super-step）</h2>
+  <p class="text-sm text-slate-500 dark:text-slate-400 mb-3">Pregel 按“超步”执行：每步跑一批节点 → 合并写入通道 → 存 checkpoint → 决定下一步节点。</p>
+  <div class="flex items-center justify-center gap-2 sm:gap-4 my-4 flex-wrap text-sm">
+    <div id="n-START" class="px-3 py-2 rounded-full bg-emerald-100 dark:bg-emerald-900">START</div><span>→</span>
+    <div id="n-agent" class="px-3 py-2 rounded-lg bg-sky-100 dark:bg-sky-900">agent</div><span>⇄</span>
+    <div id="n-tools" class="px-3 py-2 rounded-lg bg-violet-100 dark:bg-violet-900">tools</div><span>→</span>
+    <div id="n-END" class="px-3 py-2 rounded-full bg-rose-100 dark:bg-rose-900">END</div>
+  </div>
+  <div class="flex gap-2 justify-center mb-3">
+    <button id="prev" class="px-3 py-1 rounded border border-slate-300 dark:border-slate-600 text-sm">上一步</button>
+    <button id="play" class="px-3 py-1 rounded bg-sky-600 text-white text-sm">▶ 播放</button>
+    <button id="next" class="px-3 py-1 rounded border border-slate-300 dark:border-slate-600 text-sm">下一步</button>
+  </div>
+  <div id="stepBox" class="text-sm p-3 rounded-lg bg-slate-100 dark:bg-slate-950 min-h-[5rem]"></div>
+</section>
+
+<footer class="text-xs text-slate-500 pb-8">行号基于本地仓库 main 分支 a1ce19723。</footer>
+</div>
+
+<script>
+const T = [
+ // 建图
+ {g:'建图', n:'StateGraph', d:'建图器（builder）。以“状态结构”为参数，提供 add_node / add_edge / compile。本身不能运行。', w:'把你的业务流程描述成“节点 + 边 + 共享状态”。', l:'libs/langgraph/langgraph/graph/state.py:131'},
+ {g:'建图', n:'State（状态）', d:'所有节点共享的数据结构，通常是 TypedDict / Pydantic / dataclass。每个字段对应一个通道（channel）。', w:'节点间通信只通过状态，不直接互相调用。', l:'StateGraph(state_schema) 参数'},
+ {g:'建图', n:'MessagesState', d:'内置的状态结构，只有一个字段：messages: Annotated[list[AnyMessage], add_messages]。', w:'聊天 / Agent 场景的现成状态；可继承它加字段。', l:'libs/langgraph/langgraph/graph/message.py:310'},
+ {g:'建图', n:'Reducer', d:'字段上的合并函数，写法 Annotated[类型, 函数]。签名 (旧值, 新值) -> 合并值。无 reducer 时新值覆盖旧值。', w:'让多个节点（或并行节点）安全地写同一字段。', l:'libs/langgraph/langgraph/graph/state.py:1904 _is_field_binop'},
+ {g:'建图', n:'add_messages', d:'MessagesState 用的 reducer。追加新消息；id 相同则替换；RemoveMessage 删除；REMOVE_ALL_MESSAGES 清空。', w:'消息列表的标准合并规则。', l:'libs/langgraph/langgraph/graph/message.py:64'},
+ {g:'建图', n:'Node（节点）', d:'一个函数或 Runnable。输入当前状态，返回“部分更新”字典（或 Command）。', w:'一个工作单元：调 LLM、调工具、做判断等。', l:'StateGraph.add_node — state.py:376'},
+ {g:'建图', n:'Edge（边）', d:'固定的执行顺序：A 执行完一定执行 B。起点可以是列表（等待多个节点都完成）。', w:'串行 / 汇合流程。', l:'StateGraph.add_edge — state.py:928'},
+ {g:'建图', n:'Conditional Edge（条件边）', d:'一个路由函数读状态，返回下一个节点名（或 Send 列表）。', w:'分支、循环（例如有工具调用则去 tools，否则结束）。', l:'StateGraph.add_conditional_edges — state.py:982'},
+ {g:'建图', n:'START / END', d:'两个虚拟节点常量，值为 "__start__" 和 "__end__"。START 指入口，END 指结束。', w:'声明图从哪开始、到哪结束。', l:'libs/langgraph/langgraph/constants.py:28-30'},
+ {g:'建图', n:'compile()', d:'校验图结构，生成可运行对象。可传 checkpointer、store、interrupt_before/after 等。', w:'从“设计图”变成“可执行程序”。', l:'StateGraph.compile — state.py:1177'},
+ // 运行时
+ {g:'运行时', n:'CompiledStateGraph', d:'compile() 的返回值，继承 Pregel。提供 invoke / stream / get_state / update_state。', w:'你真正调用的对象（通常叫 app 或 graph）。', l:'libs/langgraph/langgraph/graph/state.py:1404'},
+ {g:'运行时', n:'Pregel', d:'底层执行引擎，借鉴 Google Pregel 的 BSP 模型。按超步执行节点、读写通道。', w:'StateGraph 和函数式 API 最终都编译成它。', l:'libs/langgraph/langgraph/pregel/main.py:460'},
+ {g:'运行时', n:'Super-step（超步）', d:'一轮执行：并行运行本轮所有被触发的节点 → 统一应用写入 → 保存 checkpoint。', w:'并行节点在同一超步内互不可见彼此的写入。', l:'libs/langgraph/langgraph/pregel/_loop.py:633 tick、:720 after_tick'},
+ {g:'运行时', n:'Channel（通道）', d:'状态字段的底层存储。LastValue：保留最后一个值；BinaryOperatorAggregate：用 reducer 累积；Topic：收集多值；EphemeralValue：只活一步。', w:'State 的每个字段在编译时被映射成一个通道。', l:'libs/langgraph/langgraph/channels/（last_value.py:20、binop.py:65、topic.py:23）'},
+ {g:'运行时', n:'invoke / stream', d:'invoke 返回最终状态。stream 逐步产出结果，stream_mode 可选 values / updates / messages / custom / checkpoints / tasks / debug。', w:'一次性拿结果，或实时流式展示。', l:'libs/langgraph/langgraph/types.py:131 StreamMode；pregel/main.py:2709'},
+ // 控制流
+ {g:'控制流', n:'Command', d:'节点的特殊返回值：同时更新状态（update）并跳转（goto），也用于恢复中断（resume）或跳到父图（graph=Command.PARENT）。', w:'把“更新 + 路由”放在节点内部完成，不用条件边。', l:'libs/langgraph/langgraph/types.py:833'},
+ {g:'控制流', n:'Send', d:'Send(node, arg)：给指定节点发一份独立输入。条件边返回多个 Send 即可并行扇出。', w:'Map-Reduce：对列表每项各跑一次节点。', l:'libs/langgraph/langgraph/types.py:738'},
+ {g:'控制流', n:'interrupt()', d:'在节点内暂停图，把值抛给调用方。之后用 invoke(Command(resume=...)) 继续。需要 checkpointer。', w:'人在回路（human-in-the-loop）：审批、补充输入。', l:'libs/langgraph/langgraph/types.py:903；Interrupt 类 :584'},
+ {g:'控制流', n:'RetryPolicy / CachePolicy', d:'add_node 时传入。RetryPolicy 控制失败重试；CachePolicy 缓存节点结果。', w:'提高节点稳定性 / 避免重复计算。', l:'libs/langgraph/langgraph/types.py:427、:530'},
+ {g:'控制流', n:'Subgraph（子图）', d:'把一个编译好的图当作另一个图的节点。', w:'模块化、多 Agent 协作。', l:'add_node(name, compiled_graph)'},
+ // 持久化
+ {g:'持久化', n:'Checkpointer', d:'每个超步后保存一份状态快照（checkpoint）。基类 BaseCheckpointSaver；实现有 InMemorySaver、Postgres、SQLite。', w:'对话记忆、断点续跑、时间旅行、interrupt 的前提。', l:'libs/checkpoint/langgraph/checkpoint/base/__init__.py:199；memory/__init__.py:34'},
+ {g:'持久化', n:'thread_id', d:'config["configurable"]["thread_id"]。checkpointer 按它区分不同会话。', w:'同一 thread_id 再次 invoke 会接着上次状态。', l:'compile 文档说明 — state.py:1204'},
+ {g:'持久化', n:'StateSnapshot', d:'get_state() 的返回值：values、next（下一步节点）、config、tasks、interrupts 等。', w:'查看 / 调试某个时刻的状态。', l:'libs/langgraph/langgraph/types.py:711'},
+ {g:'持久化', n:'Store', d:'跨线程的长期记忆（键值 + 可选向量检索）。基类 BaseStore；InMemoryStore 等实现。checkpointer 管“单会话”，Store 管“跨会话”。', w:'保存用户偏好等长期信息。', l:'libs/checkpoint/langgraph/store/base/__init__.py:708'},
+ {g:'持久化', n:'Runtime / context', d:'运行时注入给节点的对象：context（静态配置，如 user_id）、store、stream_writer 等。', w:'节点里拿依赖，不必塞进状态。', l:'libs/langgraph/langgraph/runtime.py:125'},
+ // 预置 & 函数式
+ {g:'预置/函数式', n:'ToolNode', d:'预置节点：读取最后一条 AI 消息里的 tool_calls，执行工具，返回 ToolMessage。', w:'省去手写工具执行逻辑。', l:'libs/prebuilt/langgraph/prebuilt/tool_node.py:630'},
+ {g:'预置/函数式', n:'tools_condition', d:'预置路由函数：有 tool_calls 返回 "tools"，否则返回 END。', w:'配合 ToolNode 组成 ReAct 循环。', l:'libs/prebuilt/langgraph/prebuilt/tool_node.py:1616'},
+ {g:'预置/函数式', n:'create_react_agent', d:'一行建好“LLM ⇄ 工具”循环的 Agent 图（内部就是 StateGraph + ToolNode）。', w:'快速原型。', l:'libs/prebuilt/langgraph/prebuilt/chat_agent_executor.py:278'},
+ {g:'预置/函数式', n:'@entrypoint / @task', d:'函数式 API：用普通 Python 控制流写工作流。@task 是可持久化的子步骤，@entrypoint 是入口。同样编译成 Pregel。', w:'不想画图时的替代写法。', l:'libs/langgraph/langgraph/func/__init__.py:262、:110'},
+];
+const groups = ['全部', ...new Set(T.map(t => t.g))];
+let cur = '全部';
+const tabs = document.getElementById('tabs'), cards = document.getElementById('cards'), q = document.getElementById('q');
+function render() {
+  tabs.innerHTML = groups.map(g => `<button data-g="${g}" class="px-2 py-1 rounded ${g===cur?'bg-sky-600 text-white':'bg-slate-200 dark:bg-slate-700'}">${g}</button>`).join('');
+  const kw = q.value.trim().toLowerCase();
+  cards.innerHTML = T.filter(t => (cur==='全部'||t.g===cur) && (!kw || (t.n+t.d+t.w).toLowerCase().includes(kw))).map(t => `
+   <div class="p-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700">
+     <div class="flex justify-between items-baseline gap-2"><h3 class="font-semibold"><code>${t.n}</code></h3><span class="text-[10px] px-1.5 rounded bg-slate-100 dark:bg-slate-700">${t.g}</span></div>
+     <p class="text-sm mt-1">${t.d}</p>
+     <p class="text-sm mt-1 text-emerald-700 dark:text-emerald-400">用途：${t.w}</p>
+     <p class="loc mt-1 text-slate-500 break-all">${t.l}</p>
+   </div>`).join('') || '<p class="text-sm text-slate-500">无匹配</p>';
+}
+tabs.onclick = e => { if (e.target.dataset.g) { cur = e.target.dataset.g; render(); } };
+q.oninput = render; render();
+
+// reducer demo
+const init = () => [{id:1,t:'Human',c:'你好'},{id:2,t:'AI',c:'你好！'}];
+let st = init();
+const box = document.getElementById('stateBox'), note = document.getElementById('redNote');
+const mode = () => document.querySelector('input[name=red]:checked').value;
+function show(msg) {
+  box.innerHTML = st.map(m => `<div class="px-2 py-1 rounded bg-slate-100 dark:bg-slate-950"><code>${m.t}(id=${m.id})</code> ${m.c}</div>`).join('') || '<div class="text-slate-500">（空）</div>';
+  note.textContent = msg || '点上方按钮，模拟节点返回 {"messages": [...]}。';
+}
+document.querySelectorAll('.upd').forEach(b => b.onclick = () => {
+  const u = b.dataset.up, add = mode()==='add';
+  if (u==='new') {
+    const m = {id:3,t:'AI',c:'新回复'};
+    if (add) { st = st.filter(x=>x.id!==3).concat(m); show('add_messages：id=3 不存在 → 追加到末尾。'); }
+    else { st = [m]; show('LastValue：直接用新列表覆盖，历史消息丢失。这就是聊天状态需要 reducer 的原因。'); }
+  } else if (u==='same') {
+    const m = {id:2,t:'AI',c:'（改写后的回复）'};
+    if (add) { st = st.map(x=>x.id===2?m:x); if(!st.some(x=>x.id===2)) st.push(m); show('add_messages：id=2 已存在 → 原位替换，不追加。'); }
+    else { st = [m]; show('LastValue：整体覆盖。'); }
+  } else {
+    if (add) { st = st.filter(x=>x.id!==1); show('add_messages：遇到 RemoveMessage(id=1) → 删除该消息。'); }
+    else { st = [{id:1,t:'RemoveMessage',c:''}]; show('LastValue：RemoveMessage 没有特殊含义，只被当作普通值存下。'); }
+  }
+});
+document.getElementById('reset').onclick = () => { st = init(); show(); };
+document.querySelectorAll('input[name=red]').forEach(r => r.onchange = () => { st = init(); show(); });
+show();
+
+// step demo
+const steps = [
+ {n:['START'], t:'输入 {"messages":[Human("北京天气？")]} 写入通道。checkpointer 按 thread_id 保存初始 checkpoint。'},
+ {n:['agent'], t:'超步 1：agent 节点调用 LLM，返回 {"messages":[AI(tool_calls=[get_weather])]}。add_messages 追加。保存 checkpoint。'},
+ {n:['agent'], t:'条件边：tools_condition 看到 tool_calls → 返回 "tools"。'},
+ {n:['tools'], t:'超步 2：ToolNode 执行 get_weather，返回 ToolMessage。保存 checkpoint。（若这里调用 interrupt()，图会暂停，等 Command(resume=...)。）'},
+ {n:['agent'], t:'超步 3：固定边 tools → agent。LLM 读到工具结果，生成最终回答（无 tool_calls）。'},
+ {n:['END'], t:'tools_condition 返回 END。没有待执行节点，invoke 返回最终状态。同一 thread_id 下次调用会接着这份状态。'},
+];
+let i = 0, timer = null;
+function step() {
+  ['START','agent','tools','END'].forEach(k => document.getElementById('n-'+k).classList.toggle('node-active', steps[i].n.includes(k)));
+  document.getElementById('stepBox').innerHTML = `<b>第 ${i+1}/${steps.length} 步</b><br>${steps[i].t}`;
+}
+document.getElementById('next').onclick = () => { i = Math.min(i+1, steps.length-1); step(); };
+document.getElementById('prev').onclick = () => { i = Math.max(i-1, 0); step(); };
+document.getElementById('play').onclick = e => {
+  if (timer) { clearInterval(timer); timer = null; e.target.textContent = '▶ 播放'; return; }
+  i = 0; step(); e.target.textContent = '⏸ 暂停';
+  timer = setInterval(() => { if (i >= steps.length-1) { clearInterval(timer); timer=null; e.target.textContent='▶ 播放'; return; } i++; step(); }, 1800);
+};
+step();
+
+// theme
+const root = document.documentElement;
+try { if ((localStorage.getItem('theme') || (matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'))==='dark') root.classList.add('dark'); } catch {}
+document.getElementById('themeBtn').onclick = () => { root.classList.toggle('dark'); try { localStorage.setItem('theme', root.classList.contains('dark')?'dark':'light'); } catch {} };
+</script>
+</body>
+</html>

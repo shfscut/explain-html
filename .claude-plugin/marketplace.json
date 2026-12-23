@@ -1,0 +1,24 @@
+{
+  "name": "explain-html",
+  "owner": {
+    "name": "shfscut",
+    "url": "https://github.com/shfscut"
+  },
+  "description": "explain-html：把讲解写成可交互的单文件 HTML 页面的 Agent Skill。",
+  "plugins": [
+    {
+      "name": "explain-html",
+      "source": "./",
+      "version": "1.0.0",
+      "description": "把代码、架构、概念的讲解写成可交互的单文件 HTML 页面：步骤动画、滑块实时重算、结论标出代码位置。",
+      "category": "productivity",
+      "keywords": [
+        "skills",
+        "explain",
+        "html",
+        "interactive",
+        "learning"
+      ]
+    }
+  ]
+}

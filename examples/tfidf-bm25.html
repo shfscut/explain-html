@@ -1,0 +1,304 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TF-IDF 与 BM25</title>
+<script src="https://cdn.tailwindcss.com/3.4.16"></script>
+<script>
+  tailwind.config = { darkMode: 'class' };
+  (function () {
+    let t = null;
+    try { t = localStorage.getItem('theme'); } catch (e) {}
+    const dark = t ? t === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (dark) document.documentElement.classList.add('dark');
+  })();
+</script>
+<style>
+  .hit { background: #fde68a; color: #111; border-radius: 4px; padding: 0 3px; }
+  .dark .hit { background: #a16207; color: #fff; }
+  .var { cursor: pointer; border-bottom: 1px dashed currentColor; }
+  .src { font-family: ui-monospace, monospace; font-size: .75rem; color: #6366f1; }
+  .dark .src { color: #a5b4fc; }
+  input[type=range] { width: 100%; accent-color: #6366f1; }
+  .card { border-radius: .5rem; border: 1px solid; }
+</style>
+</head>
+<body class="bg-white text-slate-800 dark:bg-slate-900 dark:text-slate-100 leading-relaxed">
+<main class="max-w-4xl mx-auto px-4 py-8 space-y-12">
+
+<header class="flex items-start justify-between gap-4">
+  <div>
+    <h1 class="text-2xl sm:text-3xl font-bold">TF-IDF、BM25 与倒排索引</h1>
+    <p class="mt-2 text-slate-500 dark:text-slate-400">倒排索引负责"找到"文档。TF-IDF 和 BM25 负责给找到的文档"打分排序"。打分需要的统计数字，都存在倒排索引里。</p>
+  </div>
+  <button id="themeBtn" class="shrink-0 px-3 py-1.5 rounded border border-slate-300 dark:border-slate-600 text-sm">切换主题</button>
+</header>
+
+<!-- 术语表 -->
+<section>
+  <h2 class="text-xl font-semibold mb-3">术语表</h2>
+  <div class="grid sm:grid-cols-2 gap-2 text-sm">
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>N</b>：语料中的文档总数。</div>
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>df（文档频率）</b>：包含某词项的文档数。</div>
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>tf（词频）</b>：某词项在一个文档中出现的次数。</div>
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>idf（逆文档频率）</b>：词项的稀有程度。df 越小，idf 越大。</div>
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>dl（文档长度）</b>：一个文档的词项总数。</div>
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>avgdl（平均文档长度）</b>：所有文档 dl 的平均值。</div>
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>k1</b>：BM25 参数。控制 tf 多快"饱和"。</div>
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>b</b>：BM25 参数。控制文档长度惩罚的强度，范围 0–1。</div>
+  </div>
+  <p class="mt-3 text-xs text-slate-500 dark:text-slate-400">本页公式和默认参数核对自三份源码（2026-10-10 拉取）：Lucene <code>BM25Similarity.java</code>、Lucene <code>ClassicSimilarity.java</code>、Python 库 rank_bm25 的 <code>rank_bm25.py</code>。每个结论旁边标注了文件和行号。</p>
+</section>
+
+<!-- 关系 -->
+<section>
+  <h2 class="text-xl font-semibold mb-3">1. 三者的关系：索引存数字，公式用数字</h2>
+  <p class="mb-3 text-sm">查询分两步。第一步，倒排索引找出包含查询词的候选文档。第二步，打分公式给每个候选文档算分数，然后排序。点击下面公式里的变量，看它存在索引的哪个位置。</p>
+  <div class="card border-slate-200 dark:border-slate-700 p-4 text-sm">
+    <div class="font-mono mb-3">score = Σ<sub>查询词</sub>
+      <span class="var" data-v="idf">idf(<span class="var" data-v="N">N</span>, <span class="var" data-v="df">df</span>)</span> ×
+      f(<span class="var" data-v="tf">tf</span>, <span class="var" data-v="dl">dl</span>, <span class="var" data-v="avgdl">avgdl</span>)</div>
+    <pre id="idxView" class="font-mono text-xs sm:text-sm p-3 rounded bg-slate-50 dark:bg-slate-800 overflow-x-auto"></pre>
+    <div id="varMsg" class="mt-2 p-3 rounded bg-indigo-50 dark:bg-indigo-950 min-h-[2.5rem]">点击一个变量。</div>
+  </div>
+</section>
+
+<!-- TF-IDF -->
+<section>
+  <h2 class="text-xl font-semibold mb-3">2. TF-IDF</h2>
+  <p class="text-sm mb-3">核心思想：一个词在本文档中出现得多（tf 大），并且在全部文档中出现得少（idf 大），它就能代表本文档。</p>
+  <div class="grid sm:grid-cols-2 gap-4 text-sm">
+    <div class="card border-slate-200 dark:border-slate-700 p-4">
+      <div class="font-semibold mb-1">教科书版本</div>
+      <div class="font-mono">tfidf = tf × log(N / df)</div>
+      <p class="mt-2 text-slate-500 dark:text-slate-400">tf 线性增长，没有上限。没有长度惩罚。</p>
+      <p class="mt-1 src">通用定义，不对应特定源码</p>
+    </div>
+    <div class="card border-slate-200 dark:border-slate-700 p-4">
+      <div class="font-semibold mb-1">Lucene ClassicSimilarity 版本</div>
+      <div class="font-mono">√tf × (1 + ln((N+1)/(df+1))) × 1/√dl</div>
+      <p class="mt-2 text-slate-500 dark:text-slate-400">用 √tf 减缓增长。加了 1/√dl 长度惩罚。（查询端 boost 等次要因子已省略）</p>
+      <p class="mt-1 src">ClassicSimilarity.java:52 tf=sqrt(freq)<br>ClassicSimilarity.java:70 idf<br>ClassicSimilarity.java:46 lengthNorm=1/sqrt(numTerms)</p>
+    </div>
+  </div>
+  <p class="mt-3 text-sm">问题：教科书版本中，tf 从 1 涨到 100，分数也涨 100 倍。一个词重复堆砌，就能刷高分数。BM25 解决这个问题。</p>
+</section>
+
+<!-- BM25 -->
+<section>
+  <h2 class="text-xl font-semibold mb-3">3. BM25：在 TF-IDF 上加两个修正</h2>
+  <div class="card border-indigo-300 dark:border-indigo-700 p-4 text-sm">
+    <div class="font-mono overflow-x-auto whitespace-nowrap">score = idf × <span class="text-indigo-600 dark:text-indigo-300">tf × (k1+1)</span> / ( tf + k1 × (1 − b + b × dl/avgdl) )</div>
+    <ul class="list-disc pl-5 mt-3 space-y-1">
+      <li><b>修正一：tf 饱和</b>。tf 增大时，分数趋近上限 idf × (k1+1)。k1 越小，饱和越快。</li>
+      <li><b>修正二：长度归一化</b>。长文档自然包含更多词。BM25 用 dl/avgdl 惩罚长文档。b=0 时不惩罚，b=1 时完全惩罚。</li>
+    </ul>
+    <div class="mt-3 grid sm:grid-cols-3 gap-2 text-xs">
+      <div class="p-2 rounded bg-slate-50 dark:bg-slate-800"><b>Lucene / Elasticsearch</b><br>k1=1.2，b=0.75<br>idf = ln(1 + (N−df+0.5)/(df+0.5))，恒为正<br>分子没有 (k1+1)，不影响排序<br><span class="src">BM25Similarity.java:122 默认值<br>:140 idf<br>:328 tf 部分</span></div>
+      <div class="p-2 rounded bg-slate-50 dark:bg-slate-800"><b>rank_bm25（Python，LangChain 的 BM25Retriever 用它）</b><br>k1=1.5，b=0.75<br>idf = ln((N−df+0.5)/(df+0.5))，可能为负<br>负值改成 0.25 × 平均 idf<br><span class="src">rank_bm25.py:79 默认值<br>:96 idf<br>:103-105 负值下限<br>:119 打分</span></div>
+      <div class="p-2 rounded bg-slate-50 dark:bg-slate-800"><b>为什么 idf 会为负</b><br>原始公式中，df 超过 N/2 时，分子小于分母，对数为负。Lucene 在括号里加 1，避免负值。</div>
+    </div>
+  </div>
+
+  <h3 class="font-semibold mt-6 mb-2">拖动滑块，看分数怎么变</h3>
+  <div class="grid sm:grid-cols-2 gap-4 text-sm">
+    <div class="space-y-3">
+      <label class="block">k1 = <b id="k1v"></b><input id="k1" type="range" min="0" max="3" step="0.1" value="1.2"></label>
+      <label class="block">b = <b id="bv"></b><input id="b" type="range" min="0" max="1" step="0.05" value="0.75"></label>
+      <label class="block">dl / avgdl = <b id="rv"></b>（文档长度是平均的几倍）<input id="r" type="range" min="0.25" max="4" step="0.25" value="1"></label>
+      <label class="block">df / N = <b id="dv"></b>（多少比例的文档含这个词）<input id="d" type="range" min="0.01" max="0.9" step="0.01" value="0.1"></label>
+      <label class="flex items-center gap-2"><input id="lucIdf" type="checkbox" checked> idf 用 Lucene 版本（取消则用原始版本，可能为负）</label>
+      <div id="idfOut" class="p-3 rounded bg-indigo-50 dark:bg-indigo-950 font-mono text-xs"></div>
+    </div>
+    <div>
+      <svg id="chart" viewBox="0 0 320 220" class="w-full h-auto"></svg>
+      <div class="flex flex-wrap gap-3 text-xs mt-1">
+        <span><span class="inline-block w-3 h-0.5 bg-indigo-500 align-middle"></span> BM25 tf 部分（当前参数）</span>
+        <span><span class="inline-block w-3 h-0.5 bg-slate-400 align-middle"></span> BM25（dl = avgdl 基准）</span>
+        <span><span class="inline-block w-3 h-0.5 bg-rose-500 align-middle"></span> 教科书 TF-IDF：tf 线性</span>
+      </div>
+      <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">横轴：tf（0–20）。纵轴：tf 部分的值（不含 idf）。</p>
+    </div>
+  </div>
+</section>
+
+<!-- 打分演示 -->
+<section>
+  <h2 class="text-xl font-semibold mb-3">4. 完整演示：倒排索引 + 打分</h2>
+  <p class="text-sm mb-3">修改语料（每行一个文档）和查询，然后点"逐步打分"。演示按"逐词项"方式累加：先读一个词项的倒排表，给表里每个文档加分，再处理下一个词项。示例实现见本页 JS 函数 <code>scoreSteps()</code>。</p>
+  <textarea id="corpus" rows="5" class="w-full p-3 rounded border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 font-mono text-sm">the cat sat on the mat
+the dog chased the cat around the garden and the cat ran up a tall tree near the house
+dogs and cats are pets
+cat cat cat cat cat cat
+a guide to training your dog</textarea>
+  <div class="flex flex-wrap gap-2 items-center my-3">
+    <input id="q" value="cat dog" class="flex-1 min-w-0 px-3 py-1.5 rounded border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 font-mono text-sm">
+    <label class="text-sm flex items-center gap-1"><input type="radio" name="algo" value="bm25" checked> BM25</label>
+    <label class="text-sm flex items-center gap-1"><input type="radio" name="algo" value="tfidf"> 教科书 TF-IDF</label>
+    <button id="runBtn" class="px-3 py-1.5 rounded bg-indigo-600 text-white text-sm">逐步打分</button>
+    <button id="allBtn" class="px-3 py-1.5 rounded bg-slate-200 dark:bg-slate-700 text-sm">直接出结果</button>
+  </div>
+  <p class="text-xs text-slate-500 dark:text-slate-400 mb-2">BM25 使用第 3 节滑块中的 k1、b 和 idf 版本。</p>
+  <div id="postings" class="font-mono text-sm space-y-1"></div>
+  <div id="runMsg" class="mt-2 p-3 rounded bg-indigo-50 dark:bg-indigo-950 text-sm min-h-[2.5rem]"></div>
+  <div id="rank" class="mt-3 space-y-1 text-sm"></div>
+  <p class="mt-3 text-sm">建议对比：doc4 只有一个词重复 6 次。教科书 TF-IDF 会把它排第一。BM25 因为 tf 饱和，分数增长有限。doc2 很长，BM25 会因为长度惩罚降低它的分数，把 b 调到 0 再看。</p>
+</section>
+
+<!-- RAG -->
+<section>
+  <h2 class="text-xl font-semibold mb-3">5. 放回 Naive RAG 的语境</h2>
+  <ul class="list-disc pl-5 space-y-1 text-sm">
+    <li>Naive RAG 的"检索"一步，就是倒排索引 + BM25：用问题里的词，召回 top-k 文档。</li>
+    <li>优点：字面匹配准。产品型号、错误码、人名这类精确词，BM25 很强。速度快，不需要模型。</li>
+    <li>缺点：只认字面。"汽车"和"轿车"是两个不同的词项，BM25 认为它们无关。这就是原文说的"难以理解语义相似性"。</li>
+    <li>后来的做法：向量检索补语义，BM25 补精确词，两路结果融合（混合检索，常用 RRF 融合排名）。BM25 没有被淘汰，而是变成了混合检索的一路。</li>
+    <li>中文场景：BM25 依赖分词。分词质量直接决定 tf 和 df 的准确度。</li>
+  </ul>
+</section>
+
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const tokenize = (s) => s.toLowerCase().replace(/[^a-z0-9一-龥\s]/g, ' ').split(/\s+/).filter(Boolean)
+  .map(w => (w.length > 3 && w.endsWith('s')) ? w.slice(0, -1) : w);
+
+// ---- 参数与公式（核对自源码，见页面标注） ----
+const P = () => ({ k1: +$('k1').value, b: +$('b').value, luc: $('lucIdf').checked });
+// Lucene BM25Similarity.java:140 / rank_bm25.py:96
+function bm25Idf(N, df, luc) {
+  return luc ? Math.log(1 + (N - df + 0.5) / (df + 0.5)) : Math.log((N - df + 0.5) / (df + 0.5));
+}
+// 标准形式（含 k1+1）；Lucene 省略 k1+1，只改变比例，不改变排序
+function bm25Tf(tf, ratio, k1, b) { return tf === 0 ? 0 : tf * (k1 + 1) / (tf + k1 * (1 - b + b * ratio)); }
+const tfidfIdf = (N, df) => Math.log(N / df);
+
+// ---- 第 1 节：变量映射 ----
+const IDX_LINES = [
+  ['meta', 'N = 5            ← 文档总数，索引元数据'],
+  ['meta2', 'avgdl = 8.4      ← 平均长度，索引元数据'],
+  ['', ''],
+  ['dict', '词典        倒排表 (docId:tf)'],
+  ['cat', 'cat  df=4 → [1:1, 2:2, 3:1, 4:6]'],
+  ['dog', 'dog  df=3 → [2:1, 3:1, 5:1]'],
+  ['', ''],
+  ['norm', '文档长度表 (norms)：doc1:6  doc2:19  doc3:5  doc4:6  doc5:6'],
+];
+const VAR_INFO = {
+  N: ['meta', 'N 存在索引元数据里。Lucene 中对应 docCount。'],
+  df: ['cat', 'df 就是倒排表的长度。cat 的倒排表有 4 项，所以 df=4。词典里通常直接存这个数，不用现数。'],
+  idf: ['cat', 'idf 由 N 和 df 算出。它只跟词项有关，跟具体文档无关。所以每个查询词只算一次。'],
+  tf: ['dog', '倒排表的每一项除了 docId，还存 tf。例如 cat 在 doc4 中出现 6 次，存为 4:6。'],
+  dl: ['norm', 'dl 存在每个文档的长度表里。Lucene 叫 norms，并把它压缩成 1 字节（BM25Similarity.java:219 用 LENGTH_TABLE 解码）。'],
+  avgdl: ['meta2', 'avgdl 由字段总词数 ÷ 文档数得出，也存在索引元数据里（BM25Similarity.java:215 avgFieldLength）。'],
+};
+function renderIdx(hl) {
+  $('idxView').innerHTML = IDX_LINES.map(([k, t]) => (hl && k === hl) || (hl === 'cat' && k === 'dog' && false)
+    ? `<span class="hit">${t}</span>` : t).join('\n');
+}
+document.querySelectorAll('.var').forEach(el => el.addEventListener('click', (e) => {
+  e.stopPropagation();
+  const [line, msg] = VAR_INFO[el.dataset.v];
+  renderIdx(line); $('varMsg').innerHTML = `<b>${el.dataset.v}</b>：${msg}`;
+}));
+renderIdx(null);
+
+// ---- 第 3 节：滑块 + 曲线 ----
+function drawChart() {
+  const { k1, b, luc } = P(); const r = +$('r').value, d = +$('d').value;
+  $('k1v').textContent = k1.toFixed(1); $('bv').textContent = b.toFixed(2);
+  $('rv').textContent = r.toFixed(2); $('dv').textContent = d.toFixed(2);
+  const N = 1000, df = Math.max(1, Math.round(d * N)), idf = bm25Idf(N, df, luc);
+  const sat = k1 + 1;
+  $('idfOut').innerHTML = `N=1000, df=${df}<br>idf = ${idf.toFixed(3)}${idf < 0 ? ' <b>（负值！rank_bm25 会把它改成 0.25×平均idf）</b>' : ''}<br>tf 部分上限 = k1+1 = ${sat.toFixed(1)}<br>tf=5 时 tf 部分 = ${bm25Tf(5, r, k1, b).toFixed(3)}，总分 = ${(idf * bm25Tf(5, r, k1, b)).toFixed(3)}`;
+  const W = 320, H = 220, L = 30, B = 20, maxY = 5;
+  const X = t => L + t / 20 * (W - L - 5), Y = v => H - B - Math.min(v, maxY) / maxY * (H - B - 10);
+  const path = f => Array.from({ length: 81 }, (_, i) => i / 4).map((t, i) => `${i ? 'L' : 'M'}${X(t).toFixed(1)},${Y(f(t)).toFixed(1)}`).join('');
+  const axis = 'stroke="currentColor" stroke-opacity=".3"';
+  let s = `<line x1="${L}" y1="${H - B}" x2="${W}" y2="${H - B}" ${axis}/><line x1="${L}" y1="0" x2="${L}" y2="${H - B}" ${axis}/>`;
+  for (let v = 0; v <= maxY; v++) s += `<text x="${L - 6}" y="${Y(v) + 3}" font-size="9" text-anchor="end" fill="currentColor" opacity=".6">${v}</text>`;
+  for (let t = 0; t <= 20; t += 5) s += `<text x="${X(t)}" y="${H - 6}" font-size="9" text-anchor="middle" fill="currentColor" opacity=".6">${t}</text>`;
+  s += `<line x1="${L}" x2="${W}" y1="${Y(sat)}" y2="${Y(sat)}" stroke="#6366f1" stroke-dasharray="3 3" stroke-opacity=".6"/>`;
+  s += `<path d="${path(t => t / 4)}" fill="none" stroke="#f43f5e" stroke-width="2"/>`;
+  s += `<path d="${path(t => bm25Tf(t, 1, k1, b))}" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 3"/>`;
+  s += `<path d="${path(t => bm25Tf(t, r, k1, b))}" fill="none" stroke="#6366f1" stroke-width="2.5"/>`;
+  $('chart').innerHTML = s;
+}
+['k1', 'b', 'r', 'd', 'lucIdf'].forEach(id => $(id).addEventListener('input', () => { drawChart(); }));
+drawChart();
+// 红线按 tf/4 缩放显示，以便与 BM25 同框；斜率不同但"线性无上限"的形状不变
+
+// ---- 第 4 节：倒排索引 + 逐词项打分 ----
+function build(docs) {
+  const idx = new Map(), dl = docs.map(d => tokenize(d).length);
+  docs.forEach((d, i) => tokenize(d).forEach(t => {
+    if (!idx.has(t)) idx.set(t, new Map());
+    const p = idx.get(t); p.set(i + 1, (p.get(i + 1) || 0) + 1);
+  }));
+  return { idx, dl, N: docs.length, avgdl: dl.reduce((a, b) => a + b, 0) / docs.length };
+}
+function scoreSteps(docs, query, algo) {
+  const { idx, dl, N, avgdl } = build(docs), { k1, b, luc } = P();
+  const terms = [...new Set(tokenize(query))], steps = [], acc = new Map();
+  terms.forEach(t => {
+    const post = idx.get(t);
+    if (!post) { steps.push({ t, msg: `「${t}」不在词典中。跳过，不加分。` }); return; }
+    const df = post.size, idf = algo === 'bm25' ? bm25Idf(N, df, luc) : tfidfIdf(N, df);
+    steps.push({ t, msg: `读取「${t}」的倒排表。df=${df}，N=${N}，idf=${idf.toFixed(3)}。` });
+    [...post].sort((a, b) => a[0] - b[0]).forEach(([d, tf]) => {
+      const part = algo === 'bm25' ? bm25Tf(tf, dl[d - 1] / avgdl, k1, b) : tf;
+      const sc = idf * part; acc.set(d, (acc.get(d) || 0) + sc);
+      steps.push({ t, d, msg: algo === 'bm25'
+        ? `doc${d}：tf=${tf}，dl=${dl[d - 1]}，avgdl=${avgdl.toFixed(1)} → tf 部分=${part.toFixed(3)} → +${sc.toFixed(3)}`
+        : `doc${d}：tf=${tf} → ${tf} × ${idf.toFixed(3)} = +${sc.toFixed(3)}`, snap: new Map(acc) });
+    });
+  });
+  steps.push({ done: true, snap: new Map(acc) });
+  return { steps, idx, terms };
+}
+let runTimer = null;
+function renderRank(snap, docs) {
+  const rows = [...snap].sort((a, b) => b[1] - a[1]);
+  const max = Math.max(...rows.map(r => Math.abs(r[1])), 1e-9);
+  $('rank').innerHTML = rows.map(([d, s], i) => `<div class="p-2 rounded bg-slate-100 dark:bg-slate-800">
+    <div class="flex justify-between gap-2"><span>#${i + 1} doc${d}</span><span class="font-mono">${s.toFixed(3)}</span></div>
+    <div class="h-1.5 mt-1 rounded bg-indigo-500" style="width:${Math.max(2, Math.abs(s) / max * 100)}%"></div>
+    <div class="text-xs text-slate-500 dark:text-slate-400 mt-1 truncate">${docs[d - 1]}</div></div>`).join('') || '<div class="text-slate-400">无匹配文档</div>';
+}
+function renderPost(idx, terms, ht, hd) {
+  $('postings').innerHTML = terms.map(t => {
+    const p = idx.get(t);
+    const items = p ? [...p].sort((a, b) => a[0] - b[0]).map(([d, tf]) => t === ht && d === hd ? `<span class="hit">${d}:${tf}</span>` : `${d}:${tf}`).join(', ') : '（不存在）';
+    return `<div class="${t === ht ? 'font-semibold' : ''}"><span class="text-indigo-600 dark:text-indigo-300">${t}</span> → [${items}]</div>`;
+  }).join('');
+}
+function run(animate) {
+  clearInterval(runTimer);
+  const docs = $('corpus').value.split('\n').map(s => s.trim()).filter(Boolean);
+  const algo = document.querySelector('input[name=algo]:checked').value;
+  const { steps, idx, terms } = scoreSteps(docs, $('q').value, algo);
+  $('rank').innerHTML = '';
+  if (!animate) { renderPost(idx, terms); renderRank(steps.at(-1).snap, docs); $('runMsg').textContent = '完成。分数从高到低排序。'; return; }
+  let i = 0;
+  runTimer = setInterval(() => {
+    const s = steps[i++];
+    if (!s) { clearInterval(runTimer); return; }
+    renderPost(idx, terms, s.t, s.d);
+    $('runMsg').innerHTML = s.done ? '<b>完成</b>：所有查询词处理完毕。分数从高到低排序，取 top-k 送给大模型。' : s.msg;
+    if (s.snap) renderRank(s.snap, docs);
+  }, 900);
+}
+$('runBtn').onclick = () => run(true);
+$('allBtn').onclick = () => run(false);
+['k1', 'b', 'lucIdf'].forEach(id => $(id).addEventListener('change', () => { if ($('rank').innerHTML) run(false); }));
+document.querySelectorAll('input[name=algo]').forEach(el => el.addEventListener('change', () => run(false)));
+
+$('themeBtn').onclick = () => {
+  const d = document.documentElement.classList.toggle('dark');
+  try { localStorage.setItem('theme', d ? 'dark' : 'light'); } catch (e) {}
+};
+</script>
+</body>
+</html>

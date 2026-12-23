@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>倒排索引讲解</title>
+<script src="https://cdn.tailwindcss.com/3.4.16"></script>
+<script>
+  tailwind.config = { darkMode: 'class' };
+  (function () {
+    let t = null;
+    try { t = localStorage.getItem('theme'); } catch (e) {}
+    const dark = t ? t === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+    if (dark) document.documentElement.classList.add('dark');
+  })();
+</script>
+<style>
+  .tok { transition: all .3s; }
+  .hit { background: #fde68a; color: #111; border-radius: 4px; padding: 0 2px; }
+  .dark .hit { background: #a16207; color: #fff; }
+  .flash { animation: flash .6s; }
+  @keyframes flash { from { background: #a5b4fc; } to { background: transparent; } }
+</style>
+</head>
+<body class="bg-white text-slate-800 dark:bg-slate-900 dark:text-slate-100 leading-relaxed">
+<main class="max-w-4xl mx-auto px-4 py-8 space-y-10">
+
+<header class="flex items-start justify-between gap-4">
+  <div>
+    <h1 class="text-2xl sm:text-3xl font-bold">倒排索引（Inverted Index）</h1>
+    <p class="mt-2 text-slate-500 dark:text-slate-400">倒排索引把"词"映射到"包含该词的文档"。搜索引擎用它快速查词。</p>
+  </div>
+  <button id="themeBtn" class="shrink-0 px-3 py-1.5 rounded border border-slate-300 dark:border-slate-600 text-sm">切换主题</button>
+</header>
+
+<!-- 术语表 -->
+<section>
+  <h2 class="text-xl font-semibold mb-3">术语表</h2>
+  <div class="grid sm:grid-cols-2 gap-2 text-sm">
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>文档（document）</b>：被搜索的一条数据。每个文档有一个 ID。</div>
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>词项（term）</b>：分词和归一化之后的一个词。</div>
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>分词（tokenize）</b>：把文本切成词项。</div>
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>归一化（normalize）</b>：统一词项形式。例如转小写、去标点。</div>
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>词典（dictionary）</b>：所有词项的集合。通常有序存放。</div>
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>倒排表（posting list）</b>：一个词项对应的文档 ID 列表。列表按 ID 升序。</div>
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>正排索引（forward index）</b>：文档 → 词项。与倒排索引方向相反。</div>
+    <div class="p-3 rounded bg-slate-100 dark:bg-slate-800"><b>词频（tf）</b>：词项在一个文档中出现的次数。用于打分。</div>
+  </div>
+</section>
+
+<!-- 正排 vs 倒排 -->
+<section>
+  <h2 class="text-xl font-semibold mb-3">1. 为什么叫"倒排"</h2>
+  <p class="mb-3">正排索引从文档查词项。倒排索引从词项查文档。方向相反，所以叫"倒排"。</p>
+  <div class="grid sm:grid-cols-2 gap-4 text-sm">
+    <div class="p-4 rounded border border-slate-200 dark:border-slate-700">
+      <div class="font-semibold mb-2">正排索引：文档 → 词项</div>
+      <pre class="whitespace-pre-wrap font-mono">doc1 → [cat, sat, mat]
+doc2 → [dog, sat, log]</pre>
+      <p class="mt-2 text-slate-500 dark:text-slate-400">查 "sat"：必须扫描每个文档。耗时 O(文档总数)。</p>
+    </div>
+    <div class="p-4 rounded border border-indigo-300 dark:border-indigo-700">
+      <div class="font-semibold mb-2">倒排索引：词项 → 文档</div>
+      <pre class="whitespace-pre-wrap font-mono">cat → [1]
+dog → [2]
+sat → [1, 2]
+...</pre>
+      <p class="mt-2 text-slate-500 dark:text-slate-400">查 "sat"：在词典中找到词项，直接读倒排表。</p>
+    </div>
+  </div>
+</section>
+
+<!-- 构建动画 -->
+<section>
+  <h2 class="text-xl font-semibold mb-3">2. 构建过程（可逐步播放）</h2>
+  <p class="mb-3 text-sm">你可以修改下面的文档。每行一个文档。然后点"下一步"。示例实现见页面 JS 函数 <code>tokenize()</code> 和 <code>buildIndex()</code>。</p>
+  <textarea id="docs" rows="4" class="w-full p-3 rounded border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 font-mono text-sm">The cat sat on the mat.
+The dog sat on the log.
+A cat and a dog met.
+Dogs chase cats!</textarea>
+  <div class="flex flex-wrap gap-2 my-3">
+    <button id="stepBtn" class="px-3 py-1.5 rounded bg-indigo-600 text-white text-sm">下一步</button>
+    <button id="playBtn" class="px-3 py-1.5 rounded bg-slate-200 dark:bg-slate-700 text-sm">自动播放</button>
+    <button id="resetBtn" class="px-3 py-1.5 rounded bg-slate-200 dark:bg-slate-700 text-sm">重置</button>
+    <label class="flex items-center gap-2 text-sm ml-auto"><input id="stopChk" type="checkbox"> 去掉停用词（the, a, on, and）</label>
+  </div>
+  <div id="stepMsg" class="p-3 rounded bg-indigo-50 dark:bg-indigo-950 text-sm min-h-[3rem]"></div>
+  <div class="grid sm:grid-cols-2 gap-4 mt-3">
+    <div>
+      <div class="text-sm font-semibold mb-1">当前文档的词项</div>
+      <div id="tokens" class="p-3 rounded border border-slate-200 dark:border-slate-700 min-h-[6rem] font-mono text-sm flex flex-wrap gap-1 content-start"></div>
+    </div>
+    <div>
+      <div class="text-sm font-semibold mb-1">倒排索引（词项 → 文档ID:词频）</div>
+      <div id="index" class="p-3 rounded border border-slate-200 dark:border-slate-700 min-h-[6rem] font-mono text-sm max-h-80 overflow-auto"></div>
+    </div>
+  </div>
+</section>
+
+<!-- 查询 -->
+<section>
+  <h2 class="text-xl font-semibold mb-3">3. 查询：合并倒排表</h2>
+  <p class="mb-3 text-sm">多词查询会读取每个词项的倒排表，然后合并。AND 取交集，OR 取并集。倒排表有序，所以两个指针各走一遍即可，耗时 O(m+n)。示例实现见 <code>intersect()</code>。</p>
+  <div class="flex flex-wrap gap-2 items-center">
+    <input id="q" value="cat dog" class="flex-1 min-w-0 px-3 py-1.5 rounded border border-slate-300 dark:border-slate-600 bg-slate-50 dark:bg-slate-800 font-mono text-sm">
+    <label class="text-sm flex items-center gap-1"><input type="radio" name="op" value="AND" checked> AND</label>
+    <label class="text-sm flex items-center gap-1"><input type="radio" name="op" value="OR"> OR</label>
+    <button id="mergeBtn" class="px-3 py-1.5 rounded bg-indigo-600 text-white text-sm">逐步合并</button>
+  </div>
+  <div id="qLists" class="mt-3 font-mono text-sm space-y-1"></div>
+  <div id="qMsg" class="mt-2 p-3 rounded bg-indigo-50 dark:bg-indigo-950 text-sm min-h-[2.5rem]"></div>
+  <div id="qDocs" class="mt-3 space-y-1 text-sm"></div>
+  <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">提示：查询前先完成第 2 节的构建。查询词也经过同样的分词和归一化。</p>
+</section>
+
+<!-- 实际系统 -->
+<section>
+  <h2 class="text-xl font-semibold mb-3">4. 真实系统还做什么</h2>
+  <ul class="list-disc pl-5 space-y-1 text-sm">
+    <li><b>存位置信息</b>：倒排表记录词项在文档中的位置。这样可以支持短语查询，例如 "cat sat"。</li>
+    <li><b>压缩</b>：倒排表存相邻 ID 的差值（delta），再用变长编码。这样可以减小体积。</li>
+    <li><b>跳表（skip list）</b>：在长倒排表上加跳跃指针。这样可以加速交集运算。</li>
+    <li><b>打分</b>：用词频和文档频率计算相关度。常见算法是 TF-IDF 和 BM25。</li>
+    <li><b>分段与合并</b>：新文档写进小段（segment），后台再合并小段。Lucene 和 Elasticsearch 用这种方式。</li>
+    <li><b>中文分词</b>：中文词之间没有空格，需要专门的分词器，例如 jieba、IK。</li>
+  </ul>
+  <p class="mt-3 text-sm">典型使用者：Elasticsearch、Lucene、Solr、PostgreSQL 的 GIN 索引、数据库全文检索。</p>
+  <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">说明：本页是通用概念讲解，没有对应的项目代码。页面里标出的代码位置都是本页 JS 中的演示函数。</p>
+</section>
+
+</main>
+
+<script>
+const STOP = new Set(['the', 'a', 'on', 'and', 'an', 'of']);
+const $ = (id) => document.getElementById(id);
+
+// 分词 + 归一化：小写、去标点、去复数 s（演示用的简化词干）
+function tokenize(text, dropStop) {
+  return text.toLowerCase().replace(/[^a-z0-9一-龥\s]/g, ' ')
+    .split(/\s+/).filter(Boolean)
+    .map(w => (w.length > 3 && w.endsWith('s')) ? w.slice(0, -1) : w)
+    .filter(w => !(dropStop && STOP.has(w)));
+}
+
+// 一次性构建完整索引：term -> Map(docId -> tf)
+function buildIndex(docs, dropStop) {
+  const idx = new Map();
+  docs.forEach((d, i) => tokenize(d, dropStop).forEach(t => {
+    if (!idx.has(t)) idx.set(t, new Map());
+    const p = idx.get(t); p.set(i + 1, (p.get(i + 1) || 0) + 1);
+  }));
+  return idx;
+}
+
+// ---- 逐步构建 ----
+let docs = [], steps = [], cur = 0, live = new Map(), timer = null, lastTerm = null;
+function prepare() {
+  docs = $('docs').value.split('\n').map(s => s.trim()).filter(Boolean);
+  const drop = $('stopChk').checked;
+  steps = [];
+  docs.forEach((d, i) => {
+    steps.push({ type: 'doc', doc: i + 1, text: d, raw: d.split(/\s+/), toks: tokenize(d, drop) });
+    tokenize(d, drop).forEach((t, k) => steps.push({ type: 'add', doc: i + 1, term: t, k, toks: tokenize(d, drop) }));
+  });
+  steps.push({ type: 'done' });
+  cur = 0; live = new Map(); lastTerm = null;
+  $('stepMsg').textContent = `共 ${docs.length} 个文档。点"下一步"开始。`;
+  $('tokens').innerHTML = ''; renderIndex();
+}
+function renderIndex() {
+  const keys = [...live.keys()].sort();
+  $('index').innerHTML = keys.length ? keys.map(k => {
+    const p = [...live.get(k)].map(([d, tf]) => `${d}:${tf}`).join(', ');
+    return `<div class="${k === lastTerm ? 'flash' : ''}"><span class="text-indigo-600 dark:text-indigo-300">${k}</span> → [${p}]</div>`;
+  }).join('') : '<span class="text-slate-400">（空）</span>';
+}
+function step() {
+  if (cur >= steps.length) return false;
+  const s = steps[cur++];
+  if (s.type === 'doc') {
+    $('stepMsg').innerHTML = `<b>分词与归一化</b>：读取 doc${s.doc}「${s.text}」。转小写，去标点，去复数 s${$('stopChk').checked ? '，去停用词' : ''}。得到 ${s.toks.length} 个词项。`;
+    $('tokens').innerHTML = s.toks.map(t => `<span class="tok px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-700">${t}</span>`).join('');
+    lastTerm = null;
+  } else if (s.type === 'add') {
+    const isNew = !live.has(s.term);
+    if (isNew) live.set(s.term, new Map());
+    const p = live.get(s.term); p.set(s.doc, (p.get(s.doc) || 0) + 1);
+    lastTerm = s.term;
+    $('stepMsg').innerHTML = isNew
+      ? `<b>新词项</b>：「${s.term}」不在词典中。加入词典，倒排表为 [${s.doc}]。`
+      : `<b>追加</b>：「${s.term}」已在词典中。把 doc${s.doc} 加入它的倒排表（或词频 +1）。`;
+    [...$('tokens').children].forEach((el, i) => el.classList.toggle('hit', i === s.k));
+  } else {
+    $('stepMsg').innerHTML = `<b>完成</b>：词典有 ${live.size} 个词项。现在可以在第 3 节查询。`;
+    $('tokens').innerHTML = ''; lastTerm = null;
+  }
+  renderIndex();
+  return true;
+}
+$('stepBtn').onclick = () => { if (!steps.length) prepare(); step(); };
+$('resetBtn').onclick = () => { clearInterval(timer); timer = null; $('playBtn').textContent = '自动播放'; prepare(); };
+$('playBtn').onclick = () => {
+  if (timer) { clearInterval(timer); timer = null; $('playBtn').textContent = '自动播放'; return; }
+  if (cur >= steps.length) prepare();
+  $('playBtn').textContent = '暂停';
+  timer = setInterval(() => { if (!step()) { clearInterval(timer); timer = null; $('playBtn').textContent = '自动播放'; } }, 600);
+};
+$('docs').oninput = prepare; $('stopChk').onchange = prepare;
+
+// ---- 查询：双指针合并，记录每一步 ----
+function intersect(a, b, op) {
+  const log = [], out = []; let i = 0, j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) { log.push([i, j, `${a[i]} = ${b[j]}：相等，${op === 'AND' ? '加入结果' : '加入结果'}，两个指针都前进。`]); out.push(a[i]); i++; j++; }
+    else if (a[i] < b[j]) { log.push([i, j, `${a[i]} < ${b[j]}：左指针前进${op === 'OR' ? '，' + a[i] + ' 加入结果' : ''}。`]); if (op === 'OR') out.push(a[i]); i++; }
+    else { log.push([i, j, `${a[i]} > ${b[j]}：右指针前进${op === 'OR' ? '，' + b[j] + ' 加入结果' : ''}。`]); if (op === 'OR') out.push(b[j]); j++; }
+  }
+  if (op === 'OR') { while (i < a.length) out.push(a[i++]); while (j < b.length) out.push(b[j++]); log.push([i, j, '一侧走完。OR：剩余 ID 全部加入结果。']); }
+  else log.push([i, j, '一侧走完。AND：剩余 ID 不可能在交集里，结束。']);
+  return { out, log };
+}
+let qTimer = null;
+$('mergeBtn').onclick = () => {
+  clearInterval(qTimer);
+  const docsNow = $('docs').value.split('\n').map(s => s.trim()).filter(Boolean);
+  const idx = buildIndex(docsNow, $('stopChk').checked);
+  const terms = [...new Set(tokenize($('q').value, $('stopChk').checked))];
+  const op = document.querySelector('input[name=op]:checked').value;
+  if (!terms.length) { $('qMsg').textContent = '请输入查询词。'; return; }
+  const lists = terms.map(t => [...(idx.get(t)?.keys() || [])].sort((x, y) => x - y));
+  // 多词：从左到右依次合并（AND 时真实系统会先合并最短的表）
+  let acc = lists[0], allLogs = [];
+  for (let k = 1; k < lists.length; k++) {
+    const r = intersect(acc, lists[k], op);
+    r.log.forEach(l => allLogs.push({ a: acc, b: lists[k], bTerm: terms[k], l }));
+    acc = r.out;
+  }
+  const show = (a, b, ia, ib) => {
+    const fmt = (arr, p) => '[' + arr.map((v, x) => x === p ? `<span class="hit">${v}</span>` : v).join(', ') + ']';
+    $('qLists').innerHTML = terms.map((t, k) => `<div><span class="text-indigo-600 dark:text-indigo-300">${t}</span> → ${
+      lists[k] === a ? fmt(a, ia) : lists[k] === b ? fmt(b, ib) : '[' + lists[k].join(', ') + ']'}</div>`).join('');
+  };
+  const finish = () => {
+    $('qMsg').innerHTML = `<b>结果（${op}）</b>：[${acc.join(', ')}]`;
+    $('qDocs').innerHTML = acc.map(d => `<div class="p-2 rounded bg-slate-100 dark:bg-slate-800">doc${d}：${docsNow[d - 1]}</div>`).join('') || '<div class="text-slate-400">无匹配文档</div>';
+  };
+  $('qDocs').innerHTML = '';
+  if (lists.length === 1) { show(lists[0], null, -1, -1); $('qMsg').textContent = '单个词项：直接返回它的倒排表。'; finish(); return; }
+  let s = 0;
+  qTimer = setInterval(() => {
+    if (s >= allLogs.length) { clearInterval(qTimer); finish(); return; }
+    const { a, b, l } = allLogs[s++];
+    show(a, b, l[0], l[1]); $('qMsg').textContent = l[2];
+  }, 900);
+};
+
+$('themeBtn').onclick = () => {
+  const d = document.documentElement.classList.toggle('dark');
+  try { localStorage.setItem('theme', d ? 'dark' : 'light'); } catch (e) {}
+};
+prepare();
+</script>
+</body>
+</html>
